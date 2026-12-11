@@ -249,6 +249,7 @@ nav {
   width: 100%;
   height: 100%;
 }
+.upload-zone.locked { opacity: .5; pointer-events: none; }
 .upload-icon { font-size: 48px; margin-bottom: 12px; }
 .upload-title { font-size: 16px; font-weight: 600; margin-bottom: 6px; }
 .upload-sub   { font-size: 13px; color: var(--t2); }
@@ -288,6 +289,70 @@ nav {
   transition: border-color .2s;
 }
 .field-input:focus { border-color: var(--accent); }
+
+/* ── Batch Import ──────────────────────────────────── */
+.batch-result { display: none; margin-top: 12px; }
+.batch-result.show { display: block; }
+.batch-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.batch-head .card-title { margin-bottom: 0; }
+.batch-summary { font-size: 12px; color: var(--t2); margin: 8px 0 10px; }
+.batch-list { display: flex; flex-direction: column; gap: 8px; }
+.batch-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  background: var(--bg2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.batch-item.is-error    { border-color: rgba(255,82,82,.35); }
+.batch-item.is-conflict { border-color: rgba(255,152,0,.4); }
+.batch-thumb {
+  width: 40px; height: 56px;
+  object-fit: cover;
+  border-radius: 6px;
+  flex-shrink: 0;
+  background: var(--card2);
+}
+.batch-info { flex: 1; min-width: 0; }
+.batch-date {
+  font-size: 13px; font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.batch-detail {
+  font-size: 12px; color: var(--t2); margin-top: 2px;
+  overflow-wrap: anywhere;
+}
+.batch-item.is-error .batch-detail { color: var(--red); }
+.batch-status {
+  display: flex; align-items: center; gap: 6px;
+  flex-shrink: 0;
+  font-size: 12px;
+}
+.batch-badge { padding: 3px 8px; border-radius: 99px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.batch-badge.wait  { background: var(--card2); color: var(--t2); }
+.batch-badge.run   { background: var(--accent-glow); color: var(--accent-l); }
+.batch-badge.ok    { background: rgba(0,230,118,.12); color: var(--green); }
+.batch-badge.new   { background: var(--accent-glow); color: var(--accent-l); }
+.batch-badge.dup   { background: rgba(255,152,0,.15); color: #ff9800; }
+.batch-badge.err   { background: rgba(255,82,82,.15); color: var(--red); }
+.batch-btn {
+  background: var(--card2);
+  border: 1px solid var(--border);
+  color: var(--t1);
+  border-radius: 6px;
+  padding: 5px 9px;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.batch-wide { width: 100%; margin-top: 8px; }
 
 /* ── Buttons ───────────────────────────────────────── */
 .btn {

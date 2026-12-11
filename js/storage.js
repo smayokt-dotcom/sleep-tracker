@@ -41,7 +41,9 @@ const Storage = {
     if (existing >= 0) {
       records[existing] = { ...records[existing], ...record };
     } else {
-      records.push({ ...record, id: Date.now().toString(), created_at: new Date().toISOString() });
+      // 一括保存で同一ミリ秒に複数追加されても衝突しないよう乱数サフィックスを付与
+      const id = Date.now().toString() + Math.random().toString(36).slice(2, 6);
+      records.push({ ...record, id, created_at: new Date().toISOString() });
     }
     records.sort((a, b) => b.date.localeCompare(a.date));
     this.save(records);

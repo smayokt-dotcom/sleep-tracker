@@ -42,7 +42,8 @@ Example: {"date":"${year}-03-15","bedtime":"23:20","wake_time":"07:05","sleep_du
 }
 
 const Gemini = {
-  async extractSleepData(imageFile, onProgress) {
+  // opts.maxRetries: 混雑/レート制限時の最大試行回数（一括取込では多めに）
+  async extractSleepData(imageFile, onProgress, opts = {}) {
     const apiKey = Storage.getApiKey();
     if (!apiKey) throw new Error('Gemini API キーが設定されていません');
 
@@ -63,13 +64,14 @@ const Gemini = {
       }
     };
 
-    // 混雑時は最大3回リトライ（5秒→10秒待機）
-    const MAX_RETRIES = 3;
+    // 混雑・レート制限時はリトライ（API 指定の待機秒数があれば優先、なければ 5→10→20→30秒）
+    const MAX_RETRIES = opts.maxRetries ?? 3;
     let lastError;
+    let waitMs = 0;
     for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
       if (attempt > 1) {
-        onProgress?.(`混雑中のため5秒後に再試行… (${attempt}/${MAX_RETRIES})`, 40);
-        await new Promise(r => setTimeout(r, 5000));
+        onProgress?.(`混雑中のため${Math.round(waitMs / 1000)}秒後に再試行… (${attempt}/${MAX_RETRIES})`, 40);
+        await new Promise(r => setTimeout(r, waitMs));
       }
 
       onProgress?.(attempt === 1 ? 'Gemini に送信中…' : '再送信中…', 50);
@@ -89,6 +91,13 @@ const Gemini = {
           msg.toLowerCase().includes('overloaded') ||
           msg.toLowerCase().includes('try again');
         lastError = new Error(`Gemini API エラー: ${msg}`);
+        lastError.status = res.status;
+        lastError.rateLimited = isRetryable;
+        // RetryInfo（例 "17s"）があればその秒数＋1秒待つ。1分超（=日次上限など）は待たずに諦める
+        const retryInfo = err?.error?.details?.find(d => String(d['@type'] || '').includes('RetryInfo'));
+        const hinted = retryInfo?.retryDelay ? parseFloat(retryInfo.retryDelay) * 1000 : null;
+        if (hinted != null && hinted > 60000) throw lastError;
+        waitMs = hinted != null ? hinted + 1000 : Math.min(30000, 5000 * 2 ** (attempt - 1));
         if (isRetryable && attempt < MAX_RETRIES) continue;
         throw lastError;
       }
