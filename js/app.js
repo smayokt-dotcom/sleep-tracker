@@ -162,17 +162,30 @@ function initUpload() {
   zone.addEventListener('drop', e => {
     e.preventDefault();
     zone.classList.remove('drag-over');
-    const file = e.dataTransfer.files[0];
-    if (file && file.type.startsWith('image/')) handleFile(file);
+    handleFiles(e.dataTransfer.files);
   });
 
   fileInput.addEventListener('change', e => {
-    const file = e.target.files[0];
-    if (file) handleFile(file);
+    handleFiles(e.target.files);
     fileInput.value = '';
   });
 
   saveBtn.addEventListener('click', saveExtracted);
+  initBatch();
+}
+
+// 1枚なら従来の確認フォーム、2枚以上なら一括取込
+function handleFiles(fileList) {
+  const files = Array.from(fileList || []).filter(f => f.type.startsWith('image/'));
+  if (!files.length) return;
+  if (Batch.running) { showToast('一括取込の処理中です', 'error'); return; }
+  if (!Storage.getApiKey()) {
+    showToast('先にGemini APIキーを設定してください', 'error');
+    showPage('settings');
+    return;
+  }
+  if (files.length === 1) handleFile(files[0]);
+  else startBatch(files);
 }
 
 async function handleFile(file) {
@@ -183,6 +196,7 @@ async function handleFile(file) {
     return;
   }
 
+  resetBatch();
   State.uploadedFile = file;
   const result = document.getElementById('extract-result');
   result.classList.add('show');
@@ -326,6 +340,256 @@ function calcDurationMinFromForm(bedtime, wake_time) {
   let mins = (wh * 60 + wm) - (bh * 60 + bm);
   if (mins < 0) mins += 24 * 60;
   return mins;
+}
+
+// ── Batch Import (複数スクショ一括取込) ──────────────────────
+// 無料枠のレート制限（毎分のリクエスト数）に当たりにくいよう、送信開始の間隔を空ける
+const BATCH_MIN_INTERVAL_MS = 4000;
+
+const Batch = {
+  items:     [],     // { key, file, url, status:'pending'|'running'|'done'|'error', data, msg, error, recordId, conflict }
+  running:   false,
+  cancelled: false,
+};
+
+function initBatch() {
+  document.getElementById('batch-cancel').addEventListener('click', () => {
+    if (!Batch.running) { resetBatch(); return; }
+    Batch.cancelled = true;
+    document.getElementById('batch-cancel').disabled = true;
+    showToast('現在の1枚が終わったら中止します');
+  });
+  document.getElementById('batch-save-all').addEventListener('click', () => batchSaveAll(false));
+  document.getElementById('batch-overwrite-all').addEventListener('click', () => batchSaveAll(true));
+  document.getElementById('batch-retry').addEventListener('click', () => {
+    runBatch(Batch.items.filter(i => i.status === 'error' || i.status === 'pending'));
+  });
+
+  // 行内ボタン（上書き / 再試行 / 編集）はイベント委譲で処理
+  document.getElementById('batch-list').addEventListener('click', e => {
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const item = Batch.items.find(i => String(i.key) === btn.dataset.key);
+    if (!item) return;
+    const action = btn.dataset.action;
+    if (action === 'overwrite') { batchSaveItem(item, true); renderBatch(); }
+    if (action === 'save')      { batchSaveItem(item, false); renderBatch(); }
+    if (action === 'retry' && !Batch.running) runBatch([item]);
+    if (action === 'edit' && item.recordId) openEditModal(item.recordId);
+  });
+}
+
+function resetBatch() {
+  if (Batch.running) return;
+  Batch.items.forEach(i => URL.revokeObjectURL(i.url));
+  Batch.items = [];
+  document.getElementById('batch-result').classList.remove('show');
+  document.getElementById('batch-list').innerHTML = '';
+}
+
+async function startBatch(files) {
+  resetBatch();
+  // 単体取込のフォームは閉じる
+  document.getElementById('extract-result').classList.remove('show');
+  State.extractedData = null;
+
+  Batch.items = files.map((file, i) => ({
+    key: i, file, url: URL.createObjectURL(file), status: 'pending',
+    data: null, msg: '', error: null, recordId: null, conflict: false,
+  }));
+  document.getElementById('batch-result').classList.add('show');
+  await runBatch(Batch.items);
+}
+
+async function runBatch(items) {
+  if (!items.length || Batch.running) return;
+  Batch.running   = true;
+  Batch.cancelled = false;
+  setUploadLocked(true);
+  items.forEach(i => { if (i.status === 'error') { i.status = 'pending'; i.error = null; } });
+  renderBatch();
+  showProgress(true);
+
+  const autoSave = Storage.getSettings().autoSave !== false;
+  let lastStart  = 0;
+  let stoppedByLimit = false;
+
+  for (let n = 0; n < items.length; n++) {
+    const item = items[n];
+    if (Batch.cancelled) break;
+
+    const wait = lastStart + BATCH_MIN_INTERVAL_MS - Date.now();
+    if (lastStart && wait > 0) await new Promise(r => setTimeout(r, wait));
+    if (Batch.cancelled) break;
+    lastStart = Date.now();
+
+    item.status = 'running';
+    item.msg    = '';
+    updateProgress(Math.round(n / items.length * 100), `${n + 1} / ${items.length} 枚目を解析中…`);
+    renderBatch();
+
+    try {
+      const data = await Gemini.extractSleepData(item.file, msg => {
+        item.msg = msg;
+        renderBatchItem(item);
+      }, { maxRetries: 5 });
+      if (!data.date) throw new Error('日付を読み取れませんでした');
+      item.data   = data;
+      item.status = 'done';
+      if (autoSave) batchSaveItem(item, false);
+    } catch (err) {
+      item.status = 'error';
+      item.error  = err.message;
+      // リトライしても制限が解けない場合は残りを送っても失敗するだけなので中断
+      if (err.rateLimited) { stoppedByLimit = true; break; }
+    }
+    renderBatch();
+  }
+
+  Batch.running = false;
+  setUploadLocked(false);
+  document.getElementById('batch-cancel').disabled = false;
+  showProgress(false);
+  renderBatch();
+
+  const c = batchCounts();
+  if (stoppedByLimit) {
+    showToast('APIの利用上限に達したため中断しました。しばらく待って「再試行」を押してください', 'error');
+  } else if (Batch.cancelled) {
+    showToast(`中止しました（${c.done}件解析済み）`);
+  } else if (c.error) {
+    showToast(`${c.done}件解析・${c.error}件失敗しました`, 'error');
+  } else {
+    showToast(`${c.done}件の解析が完了しました`, 'success');
+  }
+}
+
+// overwrite=false のとき、同じ日付のデータが既にあれば保存せず「重複」として残す
+function batchSaveItem(item, overwrite) {
+  if (item.status !== 'done' || !item.data?.date) return false;
+  const existing = Storage.getAll().find(r => r.date === item.data.date);
+  if (existing && !overwrite && String(existing.id) !== String(item.recordId)) {
+    item.conflict = true;
+    return false;
+  }
+  Storage.add({ ...item.data, notes: null });
+  item.recordId = Storage.getAll().find(r => r.date === item.data.date)?.id ?? null;
+  item.conflict = false;
+  return true;
+}
+
+function batchSaveAll(includeConflicts) {
+  let saved = 0;
+  Batch.items.forEach(i => {
+    if (i.status !== 'done' || i.recordId) return;
+    if (i.conflict && !includeConflicts) return;
+    if (batchSaveItem(i, includeConflicts)) saved++;
+  });
+  renderBatch();
+  const dup = batchCounts().conflict;
+  showToast(dup ? `${saved}件保存しました（重複 ${dup}件は未保存）` : `${saved}件保存しました`, 'success');
+}
+
+function batchCounts() {
+  const c = { total: Batch.items.length, done: 0, error: 0, pending: 0, saved: 0, conflict: 0, unsaved: 0 };
+  Batch.items.forEach(i => {
+    if (i.status === 'done')  c.done++;
+    if (i.status === 'error') c.error++;
+    if (i.status === 'pending' || i.status === 'running') c.pending++;
+    if (i.recordId) c.saved++;
+    else if (i.status === 'done' && i.conflict) c.conflict++;
+    else if (i.status === 'done') c.unsaved++;
+  });
+  return c;
+}
+
+function renderBatch() {
+  const list = document.getElementById('batch-list');
+  // 行の追加は初回のみ。以降は各行の中身だけ差し替える（画像の再読込を防ぐ）
+  if (list.children.length !== Batch.items.length) {
+    list.innerHTML = Batch.items.map(i => `
+      <div class="batch-item" data-key="${i.key}">
+        <img class="batch-thumb" src="${i.url}" alt="">
+        <div class="batch-info"><div class="batch-date"></div><div class="batch-detail"></div></div>
+        <div class="batch-status"></div>
+      </div>`).join('');
+  }
+  Batch.items.forEach(renderBatchItem);
+
+  const c = batchCounts();
+  document.getElementById('batch-title').textContent = `一括取込（${c.total}枚）`;
+  const parts = [`解析済 ${c.done}`, `保存済 ${c.saved}`];
+  if (c.unsaved)  parts.push(`未保存 ${c.unsaved}`);
+  if (c.conflict) parts.push(`重複 ${c.conflict}`);
+  if (c.error)    parts.push(`失敗 ${c.error}`);
+  if (c.pending)  parts.push(`残り ${c.pending}`);
+  document.getElementById('batch-summary').textContent = parts.join(' ・ ');
+
+  document.getElementById('batch-cancel').textContent = Batch.running ? '中止' : '閉じる';
+  const idle = !Batch.running;
+  document.getElementById('batch-save-all').style.display      = idle && c.unsaved  ? '' : 'none';
+  document.getElementById('batch-save-all').textContent        = `まとめて保存（${c.unsaved}件）`;
+  document.getElementById('batch-overwrite-all').style.display = idle && c.conflict ? '' : 'none';
+  document.getElementById('batch-overwrite-all').textContent   = `重複 ${c.conflict}件も上書き保存`;
+  document.getElementById('batch-retry').style.display         = idle && (c.error || c.pending) ? '' : 'none';
+}
+
+function renderBatchItem(item) {
+  const row = document.querySelector(`#batch-list .batch-item[data-key="${item.key}"]`);
+  if (!row) return;
+  // 保存後に編集された場合も最新の値を表示
+  const rec  = item.recordId ? Storage.getAll().find(r => String(r.id) === String(item.recordId)) : null;
+  const data = rec || item.data;
+
+  row.classList.toggle('is-error',    item.status === 'error');
+  row.classList.toggle('is-conflict', item.status === 'done' && item.conflict && !item.recordId);
+
+  let title, detail, status;
+  const k = item.key;
+  if (data?.date) {
+    title  = formatDate(data.date);
+    const bits = [];
+    if (data.bedtime && data.wake_time) bits.push(`${data.bedtime}→${data.wake_time}`);
+    if (data.sleep_duration_min != null) bits.push(formatDuration(data.sleep_duration_min));
+    if (data.sleep_score != null)        bits.push(`${data.sleep_score}点`);
+    detail = bits.join(' ・ ');
+  } else {
+    title  = escapeHtml(item.file.name);
+    detail = '';
+  }
+
+  if (item.status === 'pending') {
+    status = '<span class="batch-badge wait">待機</span>';
+  } else if (item.status === 'running') {
+    status = '<span class="batch-badge run">解析中</span>';
+    detail = escapeHtml(item.msg || '');
+  } else if (item.status === 'error') {
+    status = `<span class="batch-badge err">失敗</span>` +
+             (Batch.running ? '' : `<button class="batch-btn" data-action="retry" data-key="${k}">再試行</button>`);
+    detail = escapeHtml(item.error || '');
+  } else if (item.recordId) {
+    status = `<span class="batch-badge ok">保存済</span>` +
+             `<button class="batch-btn" data-action="edit" data-key="${k}" aria-label="編集">✏️</button>`;
+  } else if (item.conflict) {
+    status = `<span class="batch-badge dup">既存あり</span>` +
+             `<button class="batch-btn" data-action="overwrite" data-key="${k}">上書き</button>`;
+  } else {
+    status = `<span class="batch-badge new">未保存</span>` +
+             `<button class="batch-btn" data-action="save" data-key="${k}">保存</button>`;
+  }
+
+  row.querySelector('.batch-date').innerHTML   = title;
+  row.querySelector('.batch-detail').innerHTML = detail;
+  row.querySelector('.batch-status').innerHTML = status;
+}
+
+function setUploadLocked(locked) {
+  document.getElementById('upload-zone').classList.toggle('locked', locked);
+  document.getElementById('file-input').disabled = locked;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
 }
 
 // ── Progress ───────────────────────────────────────────────
@@ -1036,6 +1300,7 @@ function openEditModal(id) {
 function closeEditModal() {
   document.getElementById('edit-modal').classList.remove('show');
   _editRecordId = null;
+  if (Batch.items.length) renderBatch(); // 一括取込の一覧に編集結果を反映
 }
 
 function commitEdit() {

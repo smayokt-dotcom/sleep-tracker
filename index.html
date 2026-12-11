@@ -103,10 +103,10 @@
     </div>
 
     <div class="upload-zone" id="upload-zone">
-      <input type="file" id="file-input" accept="image/*">
+      <input type="file" id="file-input" accept="image/*" multiple>
       <div class="upload-icon">📱</div>
       <div class="upload-title">Huawei Health スクショを選択</div>
-      <div class="upload-sub">タップして選択、またはドラッグ＆ドロップ<br>JPEG / PNG 対応</div>
+      <div class="upload-sub">タップして選択、またはドラッグ＆ドロップ<br>複数枚まとめて選択OK・JPEG / PNG 対応</div>
     </div>
 
     <div class="progress-wrap" id="progress-wrap" style="display:none">
@@ -169,6 +169,19 @@
         </svg>
         保存する
       </button>
+    </div>
+
+    <!-- Batch import result (multiple screenshots) -->
+    <div class="batch-result card" id="batch-result">
+      <div class="batch-head">
+        <div class="card-title" id="batch-title">一括取込</div>
+        <button class="btn btn-secondary btn-sm" id="batch-cancel">中止</button>
+      </div>
+      <div class="batch-summary" id="batch-summary"></div>
+      <div class="batch-list" id="batch-list"></div>
+      <button class="btn btn-primary" id="batch-save-all" style="display:none">まとめて保存</button>
+      <button class="btn btn-secondary batch-wide" id="batch-overwrite-all" style="display:none">重複分も上書き保存</button>
+      <button class="btn btn-secondary batch-wide" id="batch-retry" style="display:none">失敗・未処理分を再試行</button>
     </div>
   </div>
 
