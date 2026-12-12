@@ -59,6 +59,7 @@ document.addEventListener('DOMContentLoaded', () => {
   renderDashboard();
   initUpload();
   initSettings();
+  initAnalysis();
   showPage('dashboard');
 });
 
@@ -85,6 +86,7 @@ function showPage(page) {
 
   if (page === 'dashboard') renderDashboard();
   if (page === 'data')      renderDataPage();
+  if (page === 'analysis')  renderAnalysis();
 }
 
 // ── Dashboard ──────────────────────────────────────────────
@@ -350,6 +352,7 @@ const Batch = {
   items:     [],     // { key, file, url, status:'pending'|'running'|'done'|'error', data, msg, error, recordId, conflict }
   running:   false,
   cancelled: false,
+  note:      '',     // 一覧の上に出す補足（中断理由など）
 };
 
 function initBatch() {
@@ -374,7 +377,7 @@ function initBatch() {
     const action = btn.dataset.action;
     if (action === 'overwrite') { batchSaveItem(item, true); renderBatch(); }
     if (action === 'save')      { batchSaveItem(item, false); renderBatch(); }
-    if (action === 'retry' && !Batch.running) runBatch([item]);
+    if (action === 'retry' && !Batch.running) runBatch([item], { autoRetry: false });
     if (action === 'edit' && item.recordId) openEditModal(item.recordId);
   });
 }
@@ -401,31 +404,72 @@ async function startBatch(files) {
   await runBatch(Batch.items);
 }
 
-async function runBatch(items) {
+// 失敗分を自動で再試行するまでの待ち時間（混雑が収まるのを少し待つ）
+const BATCH_AUTO_RETRY_WAIT_MS = 10000;
+
+// autoRetry: 一巡したあと失敗分を1回だけ自動で再試行する
+async function runBatch(items, { autoRetry = true } = {}) {
   if (!items.length || Batch.running) return;
   Batch.running   = true;
   Batch.cancelled = false;
+  Batch.note      = '';
   setUploadLocked(true);
   items.forEach(i => { if (i.status === 'error') { i.status = 'pending'; i.error = null; } });
   renderBatch();
   showProgress(true);
 
+  let stoppedByLimit = await processBatchItems(items, '解析中');
+
+  if (autoRetry && !stoppedByLimit && !Batch.cancelled) {
+    const failed = items.filter(i => i.status === 'error');
+    if (failed.length) {
+      updateProgress(100, `失敗した ${failed.length} 枚を${BATCH_AUTO_RETRY_WAIT_MS / 1000}秒後に自動で再試行します…`);
+      await cancellableWait(BATCH_AUTO_RETRY_WAIT_MS);
+      if (!Batch.cancelled) {
+        failed.forEach(i => { i.status = 'pending'; i.error = null; });
+        renderBatch();
+        stoppedByLimit = await processBatchItems(failed, '再試行中');
+      }
+    }
+  }
+
+  Batch.running = false;
+  setUploadLocked(false);
+  document.getElementById('batch-cancel').disabled = false;
+  showProgress(false);
+
+  const c = batchCounts();
+  if (stoppedByLimit) {
+    Batch.note = 'Gemini API の利用上限に達したため中断しました。時間をおいて下の「再試行」を押してください。';
+    showWarn('API の利用上限に達したため中断しました');
+  } else if (Batch.cancelled) {
+    showWarn(`中止しました（${c.done}件解析済み）`);
+  } else if (c.error) {
+    Batch.note = `${c.error}件は自動再試行でも解析できませんでした。下の「再試行」で再度試せます。`;
+    showWarn(`${c.done}件解析・${c.error}件失敗しました`);
+  } else {
+    showToast(`${c.done}件の解析が完了しました`, 'success');
+  }
+  renderBatch();
+}
+
+// items を1枚ずつ順に解析。レート制限で中断した場合は true を返す
+async function processBatchItems(items, verb) {
   const autoSave = Storage.getSettings().autoSave !== false;
   let lastStart  = 0;
-  let stoppedByLimit = false;
 
   for (let n = 0; n < items.length; n++) {
     const item = items[n];
-    if (Batch.cancelled) break;
+    if (Batch.cancelled) return false;
 
     const wait = lastStart + BATCH_MIN_INTERVAL_MS - Date.now();
-    if (lastStart && wait > 0) await new Promise(r => setTimeout(r, wait));
-    if (Batch.cancelled) break;
+    if (lastStart && wait > 0) await cancellableWait(wait);
+    if (Batch.cancelled) return false;
     lastStart = Date.now();
 
     item.status = 'running';
     item.msg    = '';
-    updateProgress(Math.round(n / items.length * 100), `${n + 1} / ${items.length} 枚目を解析中…`);
+    updateProgress(Math.round(n / items.length * 100), `${n + 1} / ${items.length} 枚目を${verb}…`);
     renderBatch();
 
     try {
@@ -441,26 +485,18 @@ async function runBatch(items) {
       item.status = 'error';
       item.error  = err.message;
       // リトライしても制限が解けない場合は残りを送っても失敗するだけなので中断
-      if (err.rateLimited) { stoppedByLimit = true; break; }
+      if (err.rateLimited) { renderBatch(); return true; }
     }
     renderBatch();
   }
+  return false;
+}
 
-  Batch.running = false;
-  setUploadLocked(false);
-  document.getElementById('batch-cancel').disabled = false;
-  showProgress(false);
-  renderBatch();
-
-  const c = batchCounts();
-  if (stoppedByLimit) {
-    showToast('APIの利用上限に達したため中断しました。しばらく待って「再試行」を押してください', 'error');
-  } else if (Batch.cancelled) {
-    showToast(`中止しました（${c.done}件解析済み）`);
-  } else if (c.error) {
-    showToast(`${c.done}件解析・${c.error}件失敗しました`, 'error');
-  } else {
-    showToast(`${c.done}件の解析が完了しました`, 'success');
+// 中止ボタンが押されたら早めに抜ける待機
+async function cancellableWait(ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end && !Batch.cancelled) {
+    await new Promise(r => setTimeout(r, Math.min(250, end - Date.now())));
   }
 }
 
@@ -527,11 +563,18 @@ function renderBatch() {
 
   document.getElementById('batch-cancel').textContent = Batch.running ? '中止' : '閉じる';
   const idle = !Batch.running;
+  const retryN = c.error + c.pending;
+  document.getElementById('batch-retry').style.display         = idle && retryN ? '' : 'none';
+  document.getElementById('batch-retry').textContent           = c.pending
+    ? `失敗・未処理 ${retryN}件を再試行` : `失敗 ${retryN}件を再試行`;
   document.getElementById('batch-save-all').style.display      = idle && c.unsaved  ? '' : 'none';
   document.getElementById('batch-save-all').textContent        = `まとめて保存（${c.unsaved}件）`;
   document.getElementById('batch-overwrite-all').style.display = idle && c.conflict ? '' : 'none';
   document.getElementById('batch-overwrite-all').textContent   = `重複 ${c.conflict}件も上書き保存`;
-  document.getElementById('batch-retry').style.display         = idle && (c.error || c.pending) ? '' : 'none';
+
+  const note = document.getElementById('batch-note');
+  note.textContent   = idle ? (Batch.note || '') : '';
+  note.style.display = note.textContent ? '' : 'none';
 }
 
 function renderBatchItem(item) {
