@@ -44,9 +44,6 @@ Example: {"date":"${year}-03-15","bedtime":"23:20","wake_time":"07:05","sleep_du
 const Gemini = {
   // opts.maxRetries: 混雑/レート制限時の最大試行回数（一括取込では多めに）
   async extractSleepData(imageFile, onProgress, opts = {}) {
-    const apiKey = Storage.getApiKey();
-    if (!apiKey) throw new Error('Gemini API キーが設定されていません');
-
     onProgress?.('画像を圧縮中…', 20);
 
     const { base64, mimeType } = await resizeAndEncode(imageFile, 1024);
@@ -63,6 +60,54 @@ const Gemini = {
         maxOutputTokens: 512,
       }
     };
+
+    const text = await this._generate(body, onProgress, opts);
+    onProgress?.('データを解析中…', 80);
+
+    const cleaned = text.replace(/```json|```/g, '').trim();
+    let data;
+    try {
+      data = JSON.parse(cleaned);
+    } catch {
+      const match = cleaned.match(/\{[\s\S]*\}/);
+      if (!match) throw new Error('JSONの解析に失敗しました');
+      data = JSON.parse(match[0]);
+    }
+
+    onProgress?.('完了', 100);
+    return normalizeExtracted(data);
+  },
+
+  // 分析タブの集計結果（数値のみ・画像なし）から講評テキストを生成
+  async reviewSleepStats(summary, onProgress) {
+    const prompt = `
+あなたは睡眠習慣のアドバイザーです。以下はあるユーザーの睡眠記録（Huawei Health）をアプリ内で集計した結果の JSON です。
+この集計だけを根拠に、睡眠の傾向・癖と、無理なく試せる改善のヒントを日本語で書いてください。
+
+書き方のルール:
+- 「・」で始まる箇条書きを 5〜8 項目。各項目は 120 字以内。見出しや前置き、締めの挨拶は不要。
+- 具体的な数値（時刻・分・点・相関係数など）を必ず引用する。
+- 件数(n)が少ない項目や、相関の "significant": false の項目は断定せず「〜の可能性」程度にとどめる。
+- 相関は因果ではないことを踏まえて表現する。
+- 医学的な診断や病名には触れない。
+- 最後の 1〜2 項目は「試してみると良いこと」にする。
+
+集計データ:
+${JSON.stringify(summary)}
+`.trim();
+
+    const body = {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.4, maxOutputTokens: 2048 },
+    };
+    const text = await this._generate(body, onProgress, { maxRetries: 3 });
+    return text.trim();
+  },
+
+  // 共通: generateContent を呼び、混雑・レート制限時はリトライしてテキストを返す
+  async _generate(body, onProgress, opts = {}) {
+    const apiKey = Storage.getApiKey();
+    if (!apiKey) throw new Error('Gemini API キーが設定されていません');
 
     // 混雑・レート制限時はリトライ（API 指定の待機秒数があれば優先、なければ 5→10→20→30秒）
     const MAX_RETRIES = opts.maxRetries ?? 3;
@@ -102,24 +147,14 @@ const Gemini = {
         throw lastError;
       }
 
-      onProgress?.('データを解析中…', 80);
-
       const json = await res.json();
-      const text = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+      // 思考モデルは thought パートを含むことがあるので、本文パートだけを連結する
+      const text = (json?.candidates?.[0]?.content?.parts || [])
+        .filter(p => p.text && !p.thought)
+        .map(p => p.text)
+        .join('');
       if (!text) throw new Error('Gemini からの応答が空です');
-
-      const cleaned = text.replace(/```json|```/g, '').trim();
-      let data;
-      try {
-        data = JSON.parse(cleaned);
-      } catch {
-        const match = cleaned.match(/\{[\s\S]*\}/);
-        if (!match) throw new Error('JSONの解析に失敗しました');
-        data = JSON.parse(match[0]);
-      }
-
-      onProgress?.('完了', 100);
-      return normalizeExtracted(data);
+      return text;
     }
     throw lastError;
   },

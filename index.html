@@ -178,10 +178,82 @@
         <button class="btn btn-secondary btn-sm" id="batch-cancel">中止</button>
       </div>
       <div class="batch-summary" id="batch-summary"></div>
+      <div class="batch-note" id="batch-note" style="display:none"></div>
+      <!-- 操作ボタンは一覧の上に置く（長い一覧でもスクロールせずに押せる） -->
+      <div class="batch-actions">
+        <button class="btn btn-retry batch-wide" id="batch-retry" style="display:none">失敗分を再試行</button>
+        <button class="btn btn-primary batch-wide" id="batch-save-all" style="display:none">まとめて保存</button>
+        <button class="btn btn-secondary batch-wide" id="batch-overwrite-all" style="display:none">重複分も上書き保存</button>
+      </div>
       <div class="batch-list" id="batch-list"></div>
-      <button class="btn btn-primary" id="batch-save-all" style="display:none">まとめて保存</button>
-      <button class="btn btn-secondary batch-wide" id="batch-overwrite-all" style="display:none">重複分も上書き保存</button>
-      <button class="btn btn-secondary batch-wide" id="batch-retry" style="display:none">失敗・未処理分を再試行</button>
+    </div>
+  </div>
+
+  <!-- ── Analysis ───────────────────────────────────────── -->
+  <div id="page-analysis" class="page">
+    <div class="page-header">
+      <h1>分析</h1>
+      <span id="an-count"></span>
+    </div>
+
+    <div class="chart-tabs" id="an-period">
+      <button class="chart-tab" data-period="30">1か月</button>
+      <button class="chart-tab" data-period="90">3か月</button>
+      <button class="chart-tab" data-period="180">6か月</button>
+      <button class="chart-tab" data-period="365">1年</button>
+      <button class="chart-tab" data-period="all">全期間</button>
+    </div>
+
+    <div class="card an-empty" id="an-empty" style="display:none">
+      <div style="font-size:32px;margin-bottom:8px">🔍</div>
+      <div>この期間のデータが少なすぎます（7件以上必要）。<br>期間を広げてみてください。</div>
+    </div>
+
+    <div id="an-body">
+      <div class="card">
+        <div class="card-title">💡 気づき</div>
+        <div class="an-insights" id="an-insights"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">🤖 AI 講評（Gemini）</div>
+        <div class="an-ai-out" id="an-ai-out"></div>
+        <div class="an-note" id="an-ai-meta"></div>
+        <button class="btn btn-secondary batch-wide" id="an-ai-btn">講評を作成</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">📅 曜日別のくせ</div>
+        <div class="chart-type-tabs" id="an-wd-metric"></div>
+        <div class="an-cap" id="an-wd-cap"></div>
+        <div class="an-chart"><canvas id="an-wd-chart"></canvas></div>
+        <div class="an-note">曜日は「その夜」の曜日です（金＝金曜の夜〜土曜の朝）。棒は全体平均との差。</div>
+        <div class="an-subtitle">平日の夜（日〜木）と週末の夜（金・土）</div>
+        <table class="an-table" id="an-wk-table"></table>
+      </div>
+
+      <div class="card">
+        <div class="card-title">🍂 月・季節の傾向</div>
+        <div class="chart-type-tabs" id="an-mo-metric"></div>
+        <div class="an-cap" id="an-mo-cap"></div>
+        <div class="an-chart" id="an-mo-chart-wrap"><canvas id="an-mo-chart"></canvas></div>
+        <div class="an-note" id="an-mo-note"></div>
+        <div class="an-seasons" id="an-seasons"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">🔗 相関（何と何が連動しているか）</div>
+        <div class="chart-type-tabs" id="an-corr-focus"></div>
+        <div class="an-corr-list" id="an-corr-list"></div>
+        <div class="an-cap" id="an-sc-cap"></div>
+        <div class="an-chart"><canvas id="an-sc-chart"></canvas></div>
+        <div class="an-note" id="an-corr-note"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">🔁 リズムと習慣</div>
+        <div class="an-habits" id="an-habits"></div>
+      </div>
     </div>
   </div>
 
@@ -355,6 +427,16 @@
       </svg>
       ホーム
     </button>
+    <button class="nav-btn" data-page="analysis">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <line x1="4" y1="20" x2="20" y2="20"/>
+        <rect x="6" y="11" width="3" height="6"/>
+        <rect x="11" y="7" width="3" height="10"/>
+        <rect x="16" y="13" width="3" height="4"/>
+        <polyline points="5 9 10 4 14 7 20 3"/>
+      </svg>
+      分析
+    </button>
     <button class="nav-btn" data-page="upload">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
@@ -464,6 +546,7 @@
 <script src="js/storage.js"></script>
 <script src="js/gemini.js"></script>
 <script src="js/charts.js"></script>
+<script src="js/analysis.js"></script>
 <script src="js/app.js"></script>
 </body>
 </html>
