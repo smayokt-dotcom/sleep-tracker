@@ -117,11 +117,12 @@ function anLaterText(deltaHours) {
 function anPrepare(allRecords, period) {
   const byDate = new Map(allRecords.map(r => [r.date, r]));
   let records = allRecords;
+  let fromYMD = null;
   if (period !== 'all') {
     const from = new Date();
     from.setHours(0, 0, 0, 0);
     from.setDate(from.getDate() - Number(period) + 1);
-    const fromYMD = toYMD(from);
+    fromYMD = toYMD(from);
     records = allRecords.filter(r => r.date >= fromYMD);
   }
 
@@ -157,7 +158,7 @@ function anPrepare(allRecords, period) {
       nextDate: shift(r.date, 1),
     };
   });
-  return { rows, useHuawei, records };
+  return { rows, useHuawei, records, fromYMD };
 }
 
 // ── 集計 ───────────────────────────────────────────────────
@@ -274,10 +275,89 @@ function anAwakeGroups(rows) {
   return { threshold: Math.ceil(avg + 1), nHi: hi.length, nLo: lo.length, scoreDiff: d('score'), bedDiff: d('bed'), durDiff: d('dur'), deepDiff: d('deep') };
 }
 
+// ── 最近の傾向：期間の直近およそ1/3 を期間全体と比べる ─────────────
+// 期間全体との差を表示しつつ、変化の確からしさは「直近」と「それ以前」の Welch の t 値で判定する
+const AN_RECENT_KEYS = ['bed', 'wake', 'dur', 'score', 'awake', 'deep', 'rem'];
+const AN_RECENT_THRESHOLD = { bed: 15, wake: 15, dur: 15, score: 3, awake: 0.3, deep: 8, rem: 8 };  // 表示単位（分・点・回）
+
+function anWelchT(a, b) {
+  const x = a.filter(anIsNum), y = b.filter(anIsNum);
+  if (x.length < 2 || y.length < 2) return null;
+  const vx = anSd(x) ** 2 / x.length, vy = anSd(y) ** 2 / y.length;
+  if (!(vx + vy)) return null;
+  return (anMean(x) - anMean(y)) / Math.sqrt(vx + vy);
+}
+const AN_CHANGE_SHORT = { 'はっきりした変化': 'はっきり', 'やや変化': 'やや', '誤差の範囲': '誤差程度', 'ほぼ変化なし': 'なし' };
+const anChangeLabel = t => t == null ? '' : Math.abs(t) >= 2.5 ? 'はっきりした変化' : Math.abs(t) >= 1.5 ? 'やや変化' : '誤差の範囲';
+
+function anRecentTrend(rows, fromYMD) {
+  if (!rows.length) return null;
+  const dates = rows.map(r => r.date).sort();
+  const end   = new Date(dates[dates.length - 1] + 'T00:00:00');
+  // データが期間より短い場合は、実際にデータがある範囲を基準にする
+  const startYMD = fromYMD && fromYMD > dates[0] ? fromYMD : dates[0];
+  const start = new Date(startYMD + 'T00:00:00');
+  const spanDays   = Math.round((end - start) / 86400000) + 1;
+  const recentDays = Math.max(7, Math.round(spanDays / 3));
+  const rFrom = new Date(end);
+  rFrom.setDate(rFrom.getDate() - recentDays + 1);
+  const recentFrom = toYMD(rFrom);
+
+  const recent  = rows.filter(r => r.date >= recentFrom);
+  const earlier = rows.filter(r => r.date <  recentFrom);
+  const base = { recentDays, recentFrom, recentTo: toYMD(end), nRecent: recent.length, nEarlier: earlier.length, nAll: rows.length };
+  if (recent.length < AN_MIN_GROUP_N || earlier.length < AN_MIN_GROUP_N) return { ...base, enough: false };
+
+  const items = AN_RECENT_KEYS.map(key => {
+    const rv = recent.map(r => r[key]), av = rows.map(r => r[key]), ev = earlier.map(r => r[key]);
+    const rm = anMean(rv), am = anMean(av);
+    if (rm == null || am == null) return null;
+    const diff = rm - am;
+    const t = anWelchT(rv, ev);
+    const big = Math.abs(anDevValue(key, diff)) >= AN_RECENT_THRESHOLD[key];
+    return { key, recent: rm, period: am, diff, t, notable: big && t != null && Math.abs(t) >= 1.5,
+             // 差が小さければ統計的に確かでも「ほぼ変化なし」
+             change: big ? anChangeLabel(t) : 'ほぼ変化なし',
+             nRecent: rv.filter(anIsNum).length };
+  }).filter(Boolean);
+
+  // 就寝時刻のばらつき（標準偏差）の変化
+  const sdR = anSd(recent.map(r => r.bed)), sdA = anSd(rows.map(r => r.bed));
+  const regularity = sdR != null && sdA != null
+    ? { recent: Math.round(sdR * 60), period: Math.round(sdA * 60), notable: Math.abs(sdR - sdA) * 60 >= 10 && recent.length >= 5 }
+    : null;
+
+  // 仮眠する日の割合
+  const napRate = rs => rs.length ? rs.filter(r => r.nap > 0).length / rs.length : null;
+  const nr = napRate(recent), na = napRate(rows);
+  const nap = nr != null && na != null && (nr > 0 || na > 0)
+    ? { recent: Math.round(nr * 100), period: Math.round(na * 100), notable: Math.abs(nr - na) >= 0.1 && recent.length >= 5 }
+    : null;
+
+  return { ...base, enough: true, items, regularity, nap };
+}
+
+// 変化を文章に
+function anRecentSentence(it) {
+  const k = it.key, d = it.diff, lbl = AN_VARS[k].label;
+  const kind = AN_VARS[k].kind;
+  if (kind === 'time')  return `${lbl}が${anLaterText(d)}なっている（${anFmt(k, it.period)} → ${anFmt(k, it.recent)}）`;
+  if (kind === 'min')   return `${lbl}が${anMinText(d)}${d >= 0 ? '長く' : '短く'}なっている（${anFmt(k, it.period)} → ${anFmt(k, it.recent)}）`;
+  if (kind === 'score') return `${lbl}が${Math.abs(Math.round(d))}点${d >= 0 ? '高く' : '低く'}なっている（${anFmt(k, it.period)} → ${anFmt(k, it.recent)}）`;
+  return `${lbl}が${Math.abs(Math.round(d * 10) / 10)}回${d >= 0 ? '多く' : '少なく'}なっている（${anFmt(k, it.period)} → ${anFmt(k, it.recent)}）`;
+}
+
 // ── 気づき（目立つ傾向を文章化して重要度順に） ─────────────────
 function anInsights(A) {
   const out = [];
   const push = (icon, text, weight) => { if (weight >= 1) out.push({ icon, text, weight }); };
+
+  // 最近の変化（はっきりしたものを最大2つ）
+  if (A.recent?.enough) {
+    A.recent.items.filter(it => it.notable && Math.abs(it.t) >= 2)
+      .sort((a, b) => Math.abs(b.t) - Math.abs(a.t)).slice(0, 2)
+      .forEach(it => push('📈', `最近（直近${A.recent.recentDays}日）は${anRecentSentence(it)}`, Math.abs(it.t) / 1.5));
+  }
 
   const mid = A.weekVsWeekend.find(x => x.key === 'mid');
   if (mid?.diff != null) {
@@ -353,7 +433,7 @@ function anInsights(A) {
 
 // ── まとめて集計 ────────────────────────────────────────────
 function anAnalyze(period) {
-  const { rows, useHuawei, records } = anPrepare(Storage.getAll(), period);
+  const { rows, useHuawei, records, fromYMD } = anPrepare(Storage.getAll(), period);
   if (rows.length < AN_MIN_RECORDS) return { rows, enough: false };
 
   const A = { rows, useHuawei, records, enough: true, period };
@@ -371,6 +451,7 @@ function anAnalyze(period) {
   A.nap          = anNapEffect(rows);
   A.bedThreshold = anBedThreshold(rows);
   A.awakeGroups  = anAwakeGroups(rows);
+  A.recent       = anRecentTrend(rows, fromYMD);
   A.insights     = anInsights(A);
   return A;
 }
@@ -432,6 +513,7 @@ function renderAnalysis(recompute = true) {
   if (!A.enough) return;
 
   anRenderInsights(A);
+  anRenderRecent(A);
   anRenderAiCached();
   anRenderWeekday(A);
   anRenderMonthly(A);
@@ -444,6 +526,58 @@ function anRenderInsights(A) {
   el.innerHTML = A.insights.length
     ? A.insights.map(i => `<div class="an-insight"><span class="an-insight-icon">${i.icon}</span><span>${escapeHtml(i.text)}</span></div>`).join('')
     : '<div class="an-note">目立った傾向はまだ見つかりません。データが増えると見えてくることがあります。</div>';
+}
+
+function anRenderRecent(A) {
+  const R = A.recent;
+  const cap = document.getElementById('an-recent-cap');
+  const changes = document.getElementById('an-recent-changes');
+  const table = document.getElementById('an-recent-table');
+  const note = document.getElementById('an-recent-note');
+  const md = ymd => { const [, m, d] = ymd.split('-').map(Number); return `${m}/${d}`; };
+
+  if (!R) { cap.textContent = ''; changes.innerHTML = ''; table.innerHTML = ''; note.textContent = ''; return; }
+  cap.innerHTML = `直近 <b>${R.recentDays}日</b>（${md(R.recentFrom)}〜${md(R.recentTo)}・${R.nRecent}件）を、この期間全体（${R.nAll}件）の平均と比べています。`;
+  if (!R.enough) {
+    changes.innerHTML = '';
+    table.innerHTML = '';
+    note.textContent = `比較には直近とそれ以前の両方に${AN_MIN_GROUP_N}件以上のデータが必要です。`;
+    return;
+  }
+
+  // 目立つ変化を文章で
+  const lines = R.items.filter(it => it.notable).sort((a, b) => Math.abs(b.t) - Math.abs(a.t))
+    .map(it => ({ text: anRecentSentence(it), tag: it.change }));
+  if (R.regularity?.notable) {
+    const up = R.regularity.recent > R.regularity.period;
+    lines.push({ text: `就寝時刻のばらつきが${up ? '大きく' : '小さく'}なっている（±${R.regularity.period}分 → ±${R.regularity.recent}分）`, tag: up ? 'リズムが乱れ気味' : 'リズムが安定' });
+  }
+  if (R.nap?.notable) {
+    const up = R.nap.recent > R.nap.period;
+    lines.push({ text: `仮眠する日が${up ? '増えて' : '減って'}いる（${R.nap.period}% → ${R.nap.recent}%）`, tag: '' });
+  }
+  changes.innerHTML = lines.length
+    ? lines.map(l => `<div class="an-insight"><span class="an-insight-icon">📈</span><span>最近は${escapeHtml(l.text)}${l.tag ? `<span class="an-weak-tag">${l.tag}</span>` : ''}</span></div>`).join('')
+    : '<div class="an-note" style="margin-top:0">期間全体と比べて、目立った変化はありません。</div>';
+
+  // 全項目の比較表
+  const rows = R.items.map(it => {
+    const cls = it.notable ? 'an-strong' : '';
+    return `<tr><th>${AN_VARS[it.key].label}</th><td>${anFmt(it.key, it.period)}</td><td>${anFmt(it.key, it.recent)}</td>` +
+      `<td class="${cls}">${anFmtDev(it.key, it.diff)}</td><td class="an-recent-tag">${AN_CHANGE_SHORT[it.change] || ''}</td></tr>`;
+  });
+  if (R.regularity) {
+    const d = R.regularity.recent - R.regularity.period;
+    rows.push(`<tr><th>就寝のばらつき</th><td>±${R.regularity.period}分</td><td>±${R.regularity.recent}分</td>` +
+      `<td class="${R.regularity.notable ? 'an-strong' : ''}">${d > 0 ? '+' : d < 0 ? '−' : '±'}${Math.abs(d)}分</td><td></td></tr>`);
+  }
+  if (R.nap) {
+    const d = R.nap.recent - R.nap.period;
+    rows.push(`<tr><th>仮眠した日</th><td>${R.nap.period}%</td><td>${R.nap.recent}%</td>` +
+      `<td class="${R.nap.notable ? 'an-strong' : ''}">${d > 0 ? '+' : d < 0 ? '−' : '±'}${Math.abs(d)}pt</td><td></td></tr>`);
+  }
+  table.innerHTML = `<thead><tr><th></th><th>期間全体</th><th>直近</th><th>差</th><th>変化</th></tr></thead><tbody>${rows.join('')}</tbody>`;
+  note.textContent = '「はっきりした変化」「やや変化」は、直近とそれ以前のばらつきを考慮して、偶然では出にくい差かどうかを目安で判定しています。';
 }
 
 // 平均との差の棒グラフ（曜日・月で共通）
@@ -724,6 +858,12 @@ function anBuildAiSummary(A) {
     nightAfterNap: A.nap?.bedDiff != null ? { n: A.nap.n, bedDiff: anFmtDev('bed', A.nap.bedDiff), nightSleepDiff: anFmtDev('night', A.nap.nightDiff), scoreDiff: A.nap.scoreDiff != null ? anFmtDev('score', A.nap.scoreDiff) : null } : null,
     bedtimeThreshold: A.bedThreshold ? { before: anHHMM(A.bedThreshold.t), scoreDiff: anFmtDev('score', A.bedThreshold.diff), nBefore: A.bedThreshold.nEarly, nAfter: A.bedThreshold.nLate } : null,
     manyAwakenings: A.awakeGroups ? { threshold: `${A.awakeGroups.threshold}回以上`, n: A.awakeGroups.nHi, scoreDiff: anFmtDev('score', A.awakeGroups.scoreDiff), bedDiff: anFmtDev('bed', A.awakeGroups.bedDiff) } : null,
+    recentTrend: A.recent?.enough ? {
+      window: `直近${A.recent.recentDays}日（${A.recent.recentFrom}〜${A.recent.recentTo}・${A.recent.nRecent}件）と期間全体の比較`,
+      items: A.recent.items.map(it => ({ item: AN_VARS[it.key].label, period: anFmt(it.key, it.period), recent: anFmt(it.key, it.recent), diff: anFmtDev(it.key, it.diff), change: it.change })),
+      bedtimeSdMinutes: A.recent.regularity ? { period: A.recent.regularity.period, recent: A.recent.regularity.recent } : null,
+      napDayPercent: A.recent.nap ? { period: A.recent.nap.period, recent: A.recent.nap.recent } : null,
+    } : null,
     appInsights: A.insights.map(i => i.text),
   };
 }

@@ -85,7 +85,7 @@ function showPage(page) {
   if (toast) { toast.classList.remove('show'); clearTimeout(_toastTimer); }
 
   if (page === 'dashboard') renderDashboard();
-  if (page === 'data')      renderDataPage();
+  if (page === 'settings')  renderDataPage();   // 記録一覧は設定ページ内
   if (page === 'analysis')  renderAnalysis();
 }
 
@@ -316,7 +316,8 @@ function commitSave(record) {
   State.uploadedFile  = null;
   document.getElementById('save-btn').disabled = true;
   showToast('保存しました！', 'success');
-  setTimeout(() => showPage('dashboard'), 500);
+  // 取込はホーム内にあるので、ページ移動せずグラフだけ更新
+  renderDashboard();
 }
 
 function highlightEmpty(id) {
@@ -375,8 +376,8 @@ function initBatch() {
     const item = Batch.items.find(i => String(i.key) === btn.dataset.key);
     if (!item) return;
     const action = btn.dataset.action;
-    if (action === 'overwrite') { batchSaveItem(item, true); renderBatch(); }
-    if (action === 'save')      { batchSaveItem(item, false); renderBatch(); }
+    if (action === 'overwrite') { batchSaveItem(item, true);  renderBatch(); renderDashCharts(); }
+    if (action === 'save')      { batchSaveItem(item, false); renderBatch(); renderDashCharts(); }
     if (action === 'retry' && !Batch.running) runBatch([item], { autoRetry: false });
     if (action === 'edit' && item.recordId) openEditModal(item.recordId);
   });
@@ -451,6 +452,7 @@ async function runBatch(items, { autoRetry = true } = {}) {
     showToast(`${c.done}件の解析が完了しました`, 'success');
   }
   renderBatch();
+  if (c.saved) renderDashboard();   // 同じホーム画面のグラフに保存分を反映
 }
 
 // items を1枚ずつ順に解析。レート制限で中断した場合は true を返す
@@ -522,6 +524,7 @@ function batchSaveAll(includeConflicts) {
     if (batchSaveItem(i, includeConflicts)) saved++;
   });
   renderBatch();
+  if (saved) renderDashboard();
   const dup = batchCounts().conflict;
   showToast(dup ? `${saved}件保存しました（重複 ${dup}件は未保存）` : `${saved}件保存しました`, 'success');
 }
@@ -1209,6 +1212,11 @@ function initSettings() {
 
   updateApiStatus();
 
+  // 記録一覧の開閉状態を覚えておく（件数が多いと設定ページが長くなるので既定は閉じる）
+  const recDetails = document.getElementById('records-details');
+  recDetails.open = Storage.getSettings().recordsOpen === true;
+  recDetails.addEventListener('toggle', () => Storage.setSetting('recordsOpen', recDetails.open));
+
   document.getElementById('test-api-btn').addEventListener('click', async () => {
     const key = Storage.getApiKey();
     if (!key) { showToast('APIキーを入力してください', 'error'); return; }
@@ -1423,7 +1431,7 @@ function confirmDelete(id) {
   showConfirmModal('記録を削除', 'この睡眠記録を削除しますか？', () => {
     Storage.remove(id);
     renderDashboard();
-    if (State.page === 'data') renderDataPage();
+    if (State.page === 'settings') renderDataPage();
     showToast('削除しました');
   });
 }
