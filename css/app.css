@@ -370,6 +370,32 @@ nav {
   border: 1px solid rgba(255,152,0,.4);
 }
 
+/* ── Home: screenshot import ───────────────────────── */
+.home-section { margin-top: 20px; }
+.home-section-title {
+  font-size: 11px; font-weight: 600; letter-spacing: 1px;
+  color: var(--t2); margin-bottom: 8px;
+}
+#home-upload .upload-zone { padding: 20px 16px; }
+#home-upload .upload-icon { font-size: 30px; margin-bottom: 6px; }
+#home-upload .upload-title { font-size: 15px; }
+
+/* ── Settings: record list ─────────────────────────── */
+.records-card { padding: 0; }
+.records-card > summary {
+  list-style: none;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 14px 16px;
+  font-size: 14px; font-weight: 600;
+  cursor: pointer;
+}
+.records-card > summary::-webkit-details-marker { display: none; }
+.records-card > summary::after { content: '▾'; color: var(--t2); margin-left: 8px; transition: transform .2s; }
+.records-card:not([open]) > summary::after { transform: rotate(-90deg); }
+.records-card > summary span:first-child { flex: 1; }
+.records-count { font-size: 13px; color: var(--t2); font-weight: 400; }
+.records-card .sleep-list { padding: 0 8px 8px; max-height: 60vh; overflow-y: auto; }
+
 /* ── Analysis ──────────────────────────────────────── */
 #an-period { margin-top: 4px; }
 #an-period .chart-tab { padding: 8px 2px; font-size: 12px; }
@@ -404,6 +430,10 @@ nav {
 .an-table thead th { color: var(--t2); font-weight: 600; font-size: 11px; }
 .an-table small { font-weight: 400; color: var(--t3); }
 .an-strong { color: #ff9800; font-weight: 700; }
+.an-recent-table { margin-top: 10px; }
+.an-recent-table th, .an-recent-table td { padding-left: 2px; padding-right: 2px; }
+.an-recent-table td.an-recent-tag { font-size: 10px; color: var(--t3); text-align: right; }
+#an-recent-changes:empty { display: none; }
 
 .an-seasons { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 10px; }
 .an-season {
